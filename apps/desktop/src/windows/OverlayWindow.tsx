@@ -247,6 +247,7 @@ export function OverlayWindow() {
       <img
         ref={imgRef}
         src={captureFrameUrl(session.frame_id)}
+        crossOrigin="anonymous"
         alt="Frozen screen"
         className="overlay-bg"
         draggable={false}

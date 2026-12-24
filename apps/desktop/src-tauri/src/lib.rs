@@ -11,10 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use storage::{get_secret, set_secret, AppSettings};
+use storage::{get_secret, load_settings, persist_settings, set_secret, AppSettings};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use translator_core::{
     translate_blocks_batch, translate_openai_stream, BatchBlockInput, OpenAiCompatConfig,
@@ -38,7 +37,7 @@ impl AppState {
         Self {
             frames: Mutex::new(HashMap::new()),
             ocr_client: Mutex::new(None),
-            settings: Mutex::new(AppSettings::default()),
+            settings: Mutex::new(load_settings()),
         }
     }
 }
@@ -154,14 +153,28 @@ pub(crate) fn trigger_capture_with_mode(
     };
 
     if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.set_position(LogicalPosition::new(
-            frame.monitor.x as f64,
-            frame.monitor.y as f64,
-        ));
-        let _ = overlay.set_size(LogicalSize::new(
-            frame.monitor.width as f64,
-            frame.monitor.height as f64,
-        ));
+        #[cfg(target_os = "windows")]
+        {
+            let _ = overlay.set_position(tauri::PhysicalPosition::new(
+                frame.monitor.x,
+                frame.monitor.y,
+            ));
+            let _ = overlay.set_size(tauri::PhysicalSize::new(
+                frame.monitor.width,
+                frame.monitor.height,
+            ));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = overlay.set_position(tauri::LogicalPosition::new(
+                frame.monitor.x as f64,
+                frame.monitor.y as f64,
+            ));
+            let _ = overlay.set_size(tauri::LogicalSize::new(
+                frame.monitor.width as f64,
+                frame.monitor.height as f64,
+            ));
+        }
         let _ = overlay.emit("capture://ready", &payload);
         let _ = overlay.show();
         let _ = overlay.set_focus();
@@ -522,6 +535,7 @@ fn save_settings(
     settings: AppSettings,
 ) -> Result<Vec<String>, String> {
     let warnings = hotkeys::register_hotkeys(&app, &settings);
+    persist_settings(&settings).map_err(|e| e.to_string())?;
     *state.settings.lock().map_err(|e| e.to_string())? = settings;
     Ok(warnings)
 }

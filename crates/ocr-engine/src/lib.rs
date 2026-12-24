@@ -137,10 +137,18 @@ impl OcrWorkerClient {
             self.child = None;
         }
 
-        let mut child = Command::new(&self.bin_path)
-            .stdin(Stdio::piped())
+        let mut cmd = Command::new(&self.bin_path);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to spawn ocr-worker at {}", self.bin_path.display()))?;
 

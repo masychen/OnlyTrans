@@ -29,6 +29,7 @@ pub struct TranslateRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub target_lang: String,
     pub double_copy_translate: bool,
@@ -160,6 +161,35 @@ impl HistoryDb {
     }
 }
 
+pub fn settings_file_path() -> Result<std::path::PathBuf> {
+    let base = dirs::config_dir()
+        .or_else(dirs::data_local_dir)
+        .context("unable to resolve OS config directory")?;
+    Ok(base.join("OnlyTrans").join("settings.json"))
+}
+
+pub fn load_settings() -> AppSettings {
+    let Ok(path) = settings_file_path() else {
+        return AppSettings::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return AppSettings::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn persist_settings(settings: &AppSettings) -> Result<()> {
+    let path = settings_file_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create config dir {}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(settings)?;
+    std::fs::write(&path, json)
+        .with_context(|| format!("failed to write settings to {}", path.display()))?;
+    Ok(())
+}
+
 pub fn set_secret(provider_id: &str, secret: &str) -> Result<()> {
     let entry = keyring::Entry::new(KEYRING_SERVICE, provider_id)?;
     entry.set_password(secret)?;
@@ -196,5 +226,13 @@ mod tests {
         let list = db.list_captures(10).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "c1");
+    }
+
+    #[test]
+    fn deserializes_partial_settings_with_defaults() {
+        let parsed: AppSettings = serde_json::from_str(r#"{"openai_model":"gpt-4.1"}"#).unwrap();
+        assert_eq!(parsed.openai_model, "gpt-4.1");
+        assert_eq!(parsed.target_lang, "zh-CN");
+        assert_eq!(parsed.hotkey_capture, "Alt+1");
     }
 }

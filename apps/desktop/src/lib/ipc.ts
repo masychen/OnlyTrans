@@ -67,9 +67,16 @@ export interface AppSettings {
   hotkey_silent_ocr: string;
 }
 
+const IS_WINDOWS =
+  typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+
 export function captureFrameUrl(frameId: string): string {
-  // Tauri v2 custom protocol URL format
-  return `capture://localhost/frame/${frameId}`;
+  // Tauri v2 custom URI scheme:
+  // - Windows (WebView2): http://<scheme>.localhost/<path>
+  // - macOS / Linux:      <scheme>://localhost/<path>
+  return IS_WINDOWS
+    ? `http://capture.localhost/frame/${frameId}`
+    : `capture://localhost/frame/${frameId}`;
 }
 
 export const ipc = {
