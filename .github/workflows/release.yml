@@ -55,6 +55,9 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Sync package version with release tag
+        run: node scripts/sync-version.mjs "${{ inputs.tag || github.ref_name }}"
+
       - name: Stage release ocr-worker sidecar
         run: node scripts/stage-ocr-worker.mjs --release --target ${{ matrix.target }}
 

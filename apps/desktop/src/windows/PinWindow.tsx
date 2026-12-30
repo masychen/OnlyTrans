@@ -22,6 +22,8 @@ export function PinWindow({ imageId }: { imageId: string }) {
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         if (ctxMenu) {
           setCtxMenu(null);
         } else {
@@ -30,10 +32,10 @@ export function PinWindow({ imageId }: { imageId: string }) {
       }
     };
     const onGlobalClick = () => setCtxMenu(null);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("click", onGlobalClick);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("click", onGlobalClick);
       void unlisten.then((fn) => fn());
     };
@@ -84,6 +86,10 @@ export function PinWindow({ imageId }: { imageId: string }) {
     <div
       className="pin-root"
       style={{ opacity }}
+      onMouseEnter={() => {
+        void getCurrentWindow().setFocus();
+        window.focus();
+      }}
       onWheel={(e) => void handleWheel(e)}
       onContextMenu={handleContextMenu}
       onDoubleClick={() => void getCurrentWindow().close()}
@@ -103,7 +109,15 @@ export function PinWindow({ imageId }: { imageId: string }) {
           const reveal = () => {
             requestAnimationFrame(() => {
               requestAnimationFrame(() => {
-                void getCurrentWindow().show();
+                const win = getCurrentWindow();
+                void win.show().then(() => {
+                  void win.setFocus();
+                  window.focus();
+                  window.setTimeout(() => {
+                    void win.setFocus();
+                    window.focus();
+                  }, 60);
+                });
               });
             });
           };

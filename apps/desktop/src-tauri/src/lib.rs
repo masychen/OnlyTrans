@@ -805,6 +805,38 @@ async fn capture_commit(
             let _ = app.emit("capture://result", &resp);
             Ok(resp)
         }
+        "save" => {
+            let png_bytes = if img_mime == "image/png" {
+                img_bytes.clone()
+            } else {
+                encode_png(&cropped).map_err(|e| e.to_string())?
+            };
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let filename = format!("onlytrans-capture-{ts}.png");
+            let path = save_exported_png(&filename, &png_bytes).map_err(|e| e.to_string())?;
+            let path_str = path.to_string_lossy().to_string();
+            show_top_toast(
+                &app,
+                source_monitor.as_ref(),
+                "success",
+                format!("已保存截图：{filename}"),
+                None,
+                None,
+            );
+            let resp = CommitResponse {
+                image_id,
+                action: req.action,
+                ocr_text: None,
+                qr_codes,
+                translated_blocks: Vec::new(),
+                note: Some(format!("已保存到 {path_str}")),
+            };
+            let _ = app.emit("capture://result", &resp);
+            Ok(resp)
+        }
         "pin" => {
             let scale = source_monitor
                 .as_ref()
@@ -851,9 +883,10 @@ async fn capture_commit(
                     // Keep exact 1:1 physical pixel size of the captured selection (never stretch or shrink)
                     let phys_w = cropped.width().clamp(24, mon.width.max(24));
                     let phys_h = cropped.height().clamp(24, mon.height.max(24));
-                    // Move to target monitor FIRST so Windows applies target monitor DPI, then set size
+                    // Move to target monitor FIRST so Windows applies target monitor DPI, set size, then re-pin position
                     let _ = win.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
                     let _ = win.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
+                    let _ = win.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
                 }
                 #[cfg(not(target_os = "windows"))]
                 {
@@ -988,9 +1021,10 @@ async fn capture_commit(
                                 .y
                                 .saturating_add(req.rect.y as i32)
                                 .clamp(mon.y + 4, (mon.y + (mon.height as i32) - (phys_h as i32) - 4).max(mon.y + 4));
-                            // IMPORTANT: set_position BEFORE set_size so WM_DPICHANGED fires first!
+                            // IMPORTANT: set_position BEFORE set_size so WM_DPICHANGED fires first, then re-pin exact physical position
                             let _ = win.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
                             let _ = win.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
+                            let _ = win.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
                         }
                         #[cfg(not(target_os = "windows"))]
                         {
@@ -1502,12 +1536,188 @@ fn copy_cached_image(
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn pick_save_png_path(initial_dir: &str, default_filename: &str) -> Option<PathBuf> {
+    #[repr(C)]
+    struct OpenFileNameW {
+        l_struct_size: u32,
+        hwnd_owner: isize,
+        h_instance: isize,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: u32,
+        n_filter_index: u32,
+        lpstr_file: *mut u16,
+        n_max_file: u32,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: u32,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: u32,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: isize,
+        lp_template_name: *const u16,
+        pv_reserved: *mut core::ffi::c_void,
+        dw_reserved: u32,
+        flags_ex: u32,
+    }
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+    }
+
+    const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+
+    let mut file_buf = vec![0u16; 1024];
+    let default_u16: Vec<u16> = default_filename.encode_utf16().collect();
+    let copy_len = default_u16.len().min(file_buf.len() - 1);
+    file_buf[..copy_len].copy_from_slice(&default_u16[..copy_len]);
+
+    let filter: Vec<u16> = "PNG 图像 (*.png)\0*.png\0所有文件 (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "保存截图\0".encode_utf16().collect();
+    let def_ext: Vec<u16> = "png\0".encode_utf16().collect();
+    let init_dir_vec: Option<Vec<u16>> = if !initial_dir.trim().is_empty() && PathBuf::from(initial_dir).is_dir() {
+        Some(format!("{initial_dir}\0").encode_utf16().collect())
+    } else {
+        None
+    };
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: 0,
+        h_instance: 0,
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: init_dir_vec.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: def_ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: 0,
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path_str = String::from_utf16_lossy(&file_buf[..end]);
+    if path_str.trim().is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path_str))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_save_png_path(initial_dir: &str, default_filename: &str) -> Option<PathBuf> {
+    let dir = if !initial_dir.trim().is_empty() {
+        PathBuf::from(initial_dir)
+    } else {
+        dirs::picture_dir()
+            .or_else(dirs::desktop_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("OnlyTrans")
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join(default_filename))
+}
+
+fn set_overlays_always_on_top(app: &AppHandle, on_top: bool) {
+    for (label, win) in app.webview_windows() {
+        if label == "overlay" || label.starts_with("overlay-") {
+            let _ = win.set_always_on_top(on_top);
+        }
+    }
+}
+
+async fn save_png_bytes_with_dialog(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    png_bytes: Vec<u8>,
+    default_filename: String,
+    monitor: Option<MonitorInfo>,
+    close_overlay: bool,
+) -> Result<Option<String>, String> {
+    let last_dir = state
+        .settings
+        .lock()
+        .map(|s| s.last_save_dir.clone())
+        .unwrap_or_default();
+
+    if close_overlay {
+        set_overlays_always_on_top(app, false);
+    }
+
+    let picked = tokio::task::spawn_blocking(move || pick_save_png_path(&last_dir, &default_filename))
+        .await
+        .map_err(|e| format!("打开保存对话框失败: {e}"))?;
+
+    let Some(dest_path) = picked else {
+        if close_overlay {
+            set_overlays_always_on_top(app, true);
+        }
+        return Ok(None);
+    };
+
+    if let Some(parent) = dest_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        let dir_str = parent.to_string_lossy().to_string();
+        if let Ok(mut cfg) = state.settings.lock() {
+            if cfg.last_save_dir != dir_str {
+                cfg.last_save_dir = dir_str;
+                let _ = persist_settings(&cfg);
+            }
+        }
+    }
+
+    std::fs::write(&dest_path, &png_bytes).map_err(|e| format!("保存图片失败: {e}"))?;
+
+    if close_overlay {
+        set_overlays_always_on_top(app, true);
+        hide_all_overlays(app, true);
+    }
+
+    let fname = dest_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "图片".into());
+    show_top_toast(
+        app,
+        monitor.as_ref(),
+        "success",
+        format!("已保存：{fname}"),
+        None,
+        None,
+    );
+    Ok(Some(dest_path.to_string_lossy().to_string()))
+}
+
 #[tauri::command]
-fn save_cached_image(
+async fn save_cached_image(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     image_id: String,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let (rgba, monitor) = {
         let map = state.frames.lock().map_err(|e| e.to_string())?;
         let entry = map
@@ -1521,16 +1731,7 @@ fn save_cached_image(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let filename = format!("onlytrans-pin-{ts}.png");
-    let path = save_exported_png(&filename, &png).map_err(|e| e.to_string())?;
-    show_top_toast(
-        &app,
-        monitor.as_ref(),
-        "success",
-        "已保存到 图片/OnlyTrans",
-        None,
-        None,
-    );
-    Ok(path.to_string_lossy().to_string())
+    save_png_bytes_with_dialog(&app, state.inner(), png, filename, monitor, false).await
 }
 
 #[tauri::command]
@@ -1595,15 +1796,30 @@ async fn pin_png_base64(
 }
 
 #[tauri::command]
-fn save_png_base64(png_base64: String) -> Result<String, String> {
+async fn save_png_base64(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    png_base64: String,
+) -> Result<Option<String>, String> {
     let (_, png) = decode_png_data_url(&png_base64)?;
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let filename = format!("onlytrans-translated-{ts}.png");
-    let path = save_exported_png(&filename, &png).map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().to_string())
+    save_png_bytes_with_dialog(&app, state.inner(), png, filename, None, false).await
+}
+
+#[tauri::command]
+async fn save_png_with_dialog(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    png_base64: String,
+    default_name: String,
+    close_overlay: bool,
+) -> Result<Option<String>, String> {
+    let (_, png) = decode_png_data_url(&png_base64)?;
+    save_png_bytes_with_dialog(&app, state.inner(), png, default_name, None, close_overlay).await
 }
 
 #[tauri::command]
@@ -1860,6 +2076,7 @@ pub fn run() {
             copy_png_base64,
             pin_png_base64,
             save_png_base64,
+            save_png_with_dialog,
             test_translation_connection,
             get_translated_result,
             complete_onboarding,

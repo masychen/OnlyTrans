@@ -86,6 +86,7 @@ export interface AppSettings {
   engine_mode: string;
   onboarding_done: boolean;
   last_install_path?: string;
+  last_save_dir?: string;
   overlay_font_size: number;
   double_copy_translate: boolean;
   openai_base_url: string;
@@ -118,7 +119,7 @@ export const ipc = {
   captureCommit: (
     frameId: string,
     rect: { x: number; y: number; width: number; height: number },
-    action: "copy" | "pin" | "ocr" | "translate" | "image_translate",
+    action: "copy" | "save" | "pin" | "ocr" | "translate" | "image_translate",
     annotatedPngBase64?: string
   ) =>
     invoke<CommitResponse>("capture_commit", {
@@ -151,7 +152,13 @@ export const ipc = {
   pinPngBase64: (pngBase64: string) =>
     invoke<string>("pin_png_base64", { pngBase64 }),
   savePngBase64: (pngBase64: string) =>
-    invoke<string>("save_png_base64", { pngBase64 }),
+    invoke<string | null>("save_png_base64", { pngBase64 }),
+  savePngWithDialog: (pngBase64: string, defaultName: string, closeOverlay: boolean) =>
+    invoke<string | null>("save_png_with_dialog", {
+      pngBase64,
+      defaultName,
+      closeOverlay,
+    }),
   testTranslationConnection: (
     baseUrl: string,
     model: string,

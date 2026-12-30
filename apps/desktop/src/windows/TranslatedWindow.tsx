@@ -68,7 +68,14 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           const win = getCurrentWindow();
-          void win.show().then(() => win.setFocus());
+          void win.show().then(() => {
+            void win.setFocus();
+            window.focus();
+            window.setTimeout(() => {
+              void win.setFocus();
+              window.focus();
+            }, 60);
+          });
         });
       });
     });
@@ -118,7 +125,14 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           const win = getCurrentWindow();
-          void win.show().then(() => win.setFocus());
+          void win.show().then(() => {
+            void win.setFocus();
+            window.focus();
+            window.setTimeout(() => {
+              void win.setFocus();
+              window.focus();
+            }, 60);
+          });
         });
       });
       void ipc.getTranslatedResult(imageId).then((res) => {
@@ -130,6 +144,8 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
       const tag = document.activeElement?.tagName;
       const inInput = tag === "INPUT" || tag === "TEXTAREA";
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         void getCurrentWindow().close();
       } else if (e.code === "Space" && !inInput) {
         e.preventDefault();
@@ -141,11 +157,11 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
         setShowOriginal(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp);
 
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp);
       void unlistenInit.then((fn) => fn());
       void unlistenReady.then((fn) => fn());
@@ -295,6 +311,10 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
     <div
       className="trans-widget-root"
       style={{ opacity }}
+      onMouseEnter={() => {
+        void getCurrentWindow().setFocus();
+        window.focus();
+      }}
       onWheel={handleWheel}
       onMouseDown={(e) => {
         if (
@@ -318,17 +338,22 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
             crossOrigin="anonymous"
             alt="Translated capture"
             draggable={false}
-            style={{ opacity: showOriginal && viewMode === "overlay" ? 1 : 0 }}
+            style={{
+              opacity: showOriginal && viewMode === "overlay" ? 1 : 0,
+              ...(imgNatural.w > 1 && imgNatural.h > 1
+                ? {
+                    width: `${imgNatural.w / (window.devicePixelRatio || 1)}px`,
+                    height: `${imgNatural.h / (window.devicePixelRatio || 1)}px`,
+                  }
+                : {}),
+            }}
             onLoad={(e) => {
               const img = e.currentTarget;
-              setImgNatural({
-                w: img.naturalWidth || 1,
-                h: img.naturalHeight || 1,
-              });
-              const r = img.getBoundingClientRect();
-              if (r.width > 0 && r.height > 0) {
-                setStageSize({ w: r.width, h: r.height });
-              }
+              const nw = img.naturalWidth || 1;
+              const nh = img.naturalHeight || 1;
+              const dpr = window.devicePixelRatio || 1;
+              setImgNatural({ w: nw, h: nh });
+              setStageSize({ w: nw / dpr, h: nh / dpr });
             }}
           />
 
