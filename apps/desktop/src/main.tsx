@@ -8,6 +8,9 @@ import { ToastWindow } from "./windows/ToastWindow";
 import { SelectionWindow } from "./windows/SelectionWindow";
 import { TrayMenuWindow } from "./windows/TrayMenuWindow";
 import { SplashWindow } from "./windows/SplashWindow";
+import { ScrollFrameWindow } from "./windows/ScrollFrameWindow";
+import { ScrollBarWindow } from "./windows/ScrollBarWindow";
+import { ScrollPreviewWindow } from "./windows/ScrollPreviewWindow";
 import "./styles.css";
 
 const params = new URLSearchParams(window.location.search);
@@ -22,6 +25,9 @@ function Root() {
   if (winType === "selection") return <SelectionWindow />;
   if (winType === "tray") return <TrayMenuWindow />;
   if (winType === "splash") return <SplashWindow />;
+  if (winType === "scroll-frame") return <ScrollFrameWindow />;
+  if (winType === "scroll-bar") return <ScrollBarWindow />;
+  if (winType === "scroll-preview") return <ScrollPreviewWindow />;
   return <MainWindow />;
 }
 

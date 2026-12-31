@@ -28,12 +28,18 @@ pub struct TranslateRecord {
     pub is_favorite: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub target_lang: String,
     pub engine_mode: String, // "free" | "openai"
     pub onboarding_done: bool,
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
     pub last_install_path: String,
     pub last_save_dir: String,
     pub overlay_font_size: u32,
@@ -53,6 +59,7 @@ impl Default for AppSettings {
             target_lang: "auto".into(),
             engine_mode: "openai".into(),
             onboarding_done: false,
+            auto_start: true,
             last_install_path: String::new(),
             last_save_dir: String::new(),
             overlay_font_size: 15,

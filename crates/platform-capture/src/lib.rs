@@ -235,3 +235,131 @@ pub fn list_visible_windows() -> Result<Vec<WindowInfo>> {
     }
     Ok(out)
 }
+
+/// Capture a specific physical pixel sub-rectangle on `monitor` (fast path for scrolling screenshots).
+pub fn capture_monitor_region(
+    monitor_id: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> Result<RgbaImage> {
+    let monitors = xcap::Monitor::all().context("failed to enumerate monitors")?;
+    let mon = monitors
+        .into_iter()
+        .find(|m| m.id() == monitor_id)
+        .context("target monitor no longer available")?;
+    let full = mon.capture_image().context("failed to capture monitor")?;
+    let cx = x.min(full.width().saturating_sub(1));
+    let cy = y.min(full.height().saturating_sub(1));
+    let cw = w.min(full.width() - cx).max(1);
+    let ch = h.min(full.height() - cy).max(1);
+    Ok(image::imageops::crop_imm(&full, cx, cy, cw, ch).to_image())
+}
+
+/// Inject a synthetic vertical or horizontal scroll wheel event at screen physical coordinates `(x, y)`
+/// WITHOUT moving the user's physical mouse cursor.
+/// `notches` > 0 scrolls down (vertical) or right (horizontal).
+#[cfg(target_os = "windows")]
+pub fn inject_scroll(x: i32, y: i32, horizontal: bool, notches: i32) -> Result<()> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn WindowFromPoint(point: Point) -> isize;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+
+    const WM_MOUSEWHEEL: u32 = 0x020A;
+    const WM_MOUSEHWHEEL: u32 = 0x020E;
+    const WHEEL_DELTA: i32 = 120;
+
+    let (msg, delta) = if horizontal {
+        (WM_MOUSEHWHEEL, notches * WHEEL_DELTA)
+    } else {
+        (WM_MOUSEWHEEL, -notches * WHEEL_DELTA)
+    };
+
+    let wparam = ((delta as i16 as u16) as usize) << 16;
+    let lparam = (((y as i16 as u16) as u32) << 16 | ((x as i16 as u16) as u32)) as isize;
+
+    unsafe {
+        let hwnd = WindowFromPoint(Point { x, y });
+        if hwnd == 0 {
+            anyhow::bail!("no target window found at ({x}, {y})");
+        }
+        let ok = PostMessageW(hwnd, msg, wparam, lparam);
+        if ok == 0 {
+            anyhow::bail!("PostMessageW scroll failed");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn inject_scroll(x: i32, y: i32, horizontal: bool, notches: i32) -> Result<()> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateScrollWheelEvent(
+            source: *const c_void,
+            units: u32,
+            wheel_count: u32,
+            wheel1: i32,
+            wheel2: i32,
+        ) -> *const c_void;
+        fn CGEventSetLocation(event: *const c_void, location: CGPoint);
+        fn CGEventPost(tap: u32, event: *const c_void);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    const K_CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+
+    unsafe {
+        let (w1, w2) = if horizontal {
+            (0, -(notches * 4))
+        } else {
+            (-(notches * 4), 0)
+        };
+        let ev = CGEventCreateScrollWheelEvent(
+            std::ptr::null(),
+            K_CG_SCROLL_EVENT_UNIT_LINE,
+            2,
+            w1,
+            w2,
+        );
+        if !ev.is_null() {
+            CGEventSetLocation(
+                ev,
+                CGPoint {
+                    x: x as f64,
+                    y: y as f64,
+                },
+            );
+            CGEventPost(K_CG_HID_EVENT_TAP, ev);
+            CFRelease(ev);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn inject_scroll(_x: i32, _y: i32, _horizontal: bool, _notches: i32) -> Result<()> {
+    Ok(())
+}

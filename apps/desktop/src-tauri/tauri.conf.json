@@ -94,6 +94,48 @@
         "skipTaskbar": true,
         "center": true,
         "visible": false
+      },
+      {
+        "label": "scroll-frame",
+        "title": "OnlyTrans Scroll Frame",
+        "url": "index.html?window=scroll-frame",
+        "width": 400,
+        "height": 400,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false
+      },
+      {
+        "label": "scroll-bar",
+        "title": "OnlyTrans Scroll Control",
+        "url": "index.html?window=scroll-bar",
+        "width": 560,
+        "height": 68,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false
+      },
+      {
+        "label": "scroll-preview",
+        "title": "OnlyTrans Scroll Preview",
+        "url": "index.html?window=scroll-preview",
+        "width": 200,
+        "height": 420,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false
       }
     ],
     "security": {

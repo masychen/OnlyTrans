@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for OnlyTrans windows",
-  "windows": ["main", "overlay", "overlay-*", "pin-*", "trans-*", "toast", "selection", "tray-menu", "splash"],
+  "windows": ["main", "overlay", "overlay-*", "pin-*", "trans-*", "toast", "selection", "tray-menu", "splash", "scroll-frame", "scroll-bar", "scroll-preview"],
   "permissions": [
     "core:default",
     "core:window:allow-show",

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppSettings, ipc, UpdateCheckResult } from "../lib/ipc";
+import { speakText, stopSpeaking } from "../lib/tts";
 import logoUrl from "../assets/logo.svg";
 
 function codeToShortcutKey(code: string): string | null {
@@ -133,6 +134,16 @@ function IconSettings() {
   );
 }
 
+function IconSpeaker({ active }: { active?: boolean }) {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+      {active && <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />}
+    </svg>
+  );
+}
+
 export function MainWindow() {
   const [view, setView] = useState<ViewMode>("onboarding");
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -153,7 +164,22 @@ export function MainWindow() {
   const [inputText, setInputText] = useState("");
   const [translatedText, setTranslatedText] = useState("");
   const [translating, setTranslating] = useState(false);
+  const [speakingKey, setSpeakingKey] = useState<"src" | "dst" | null>(null);
   const [recordingField, setRecordingField] = useState<keyof AppSettings | null>(null);
+
+  const toggleSpeak = (key: "src" | "dst", text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (speakingKey === key) {
+      stopSpeaking();
+      setSpeakingKey(null);
+      return;
+    }
+    setSpeakingKey(key);
+    speakText(clean, () => {
+      setSpeakingKey((cur) => (cur === key ? null : cur));
+    });
+  };
   const recordingFieldRef = useRef<keyof AppSettings | null>(null);
   const activeTaskIdRef = useRef<string | null>(null);
 
@@ -274,12 +300,15 @@ export function MainWindow() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !recordingFieldRef.current) {
+        stopSpeaking();
+        setSpeakingKey(null);
         void getCurrentWindow().hide();
       }
     };
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
+      stopSpeaking();
       window.removeEventListener("keydown", onKeyDown);
       if (recordingFieldRef.current !== null) {
         recordingFieldRef.current = null;
@@ -704,6 +733,24 @@ export function MainWindow() {
             >
               复制译文
             </button>
+            <button
+              className={`btn-ghost btn-tts ${speakingKey === "src" ? "speaking" : ""}`}
+              disabled={!inputText.trim()}
+              onClick={() => toggleSpeak("src", inputText)}
+              title="朗读原文"
+            >
+              <IconSpeaker active={speakingKey === "src"} />
+              <span>{speakingKey === "src" ? "停止" : "朗读原文"}</span>
+            </button>
+            <button
+              className={`btn-ghost btn-tts ${speakingKey === "dst" ? "speaking" : ""}`}
+              disabled={!translatedText.trim()}
+              onClick={() => toggleSpeak("dst", translatedText)}
+              title="朗读译文"
+            >
+              <IconSpeaker active={speakingKey === "dst"} />
+              <span>{speakingKey === "dst" ? "停止" : "朗读译文"}</span>
+            </button>
           </div>
 
           <div className="text-output-area">
@@ -874,6 +921,26 @@ export function MainWindow() {
               <button className="btn-primary" onClick={() => void handleSaveSettings()}>
                 保存设置
               </button>
+              <label className="autostart-toggle">
+                <input
+                  type="checkbox"
+                  checked={settings.auto_start ?? true}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    const next = { ...settings, auto_start: checked };
+                    setSettings(next);
+                    void ipc
+                      .saveSettings(next)
+                      .then(() =>
+                        setNotice(
+                          checked ? "已开启开机自动静默启动" : "已关闭开机自启动"
+                        )
+                      )
+                      .catch((err) => setNotice(`设置失败：${String(err)}`));
+                  }}
+                />
+                <span>开机自动静默启动到托盘</span>
+              </label>
             </div>
           </section>
 

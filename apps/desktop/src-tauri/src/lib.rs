@@ -1,4 +1,6 @@
+mod autostart;
 mod hotkeys;
+mod scroll_capture;
 mod tray;
 mod updater;
 
@@ -28,11 +30,11 @@ use translator_core::{
 };
 use uuid::Uuid;
 
-struct CachedImage {
-    rgba: RgbaImage,
-    bytes: Vec<u8>,
-    mime: &'static str,
-    monitor: Option<MonitorInfo>,
+pub(crate) struct CachedImage {
+    pub(crate) rgba: RgbaImage,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) mime: &'static str,
+    pub(crate) monitor: Option<MonitorInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,13 +48,14 @@ struct TranslatedImageState {
 }
 
 pub(crate) struct AppState {
-    frames: Mutex<HashMap<String, CachedImage>>,
+    pub(crate) frames: Mutex<HashMap<String, CachedImage>>,
     capture_sessions: Mutex<HashMap<String, CaptureSessionPayload>>,
     translated_results: Mutex<HashMap<String, TranslatedImageState>>,
     standby_pin: Mutex<Option<String>>,
     standby_trans: Mutex<Option<String>>,
     ocr_client: Mutex<Option<OcrWorkerClient>>,
-    settings: Mutex<AppSettings>,
+    pub(crate) settings: Mutex<AppSettings>,
+    pub(crate) scroll_session: Mutex<Option<scroll_capture::ScrollSession>>,
 }
 
 impl AppState {
@@ -65,6 +68,7 @@ impl AppState {
             standby_trans: Mutex::new(None),
             ocr_client: Mutex::new(None),
             settings: Mutex::new(load_settings()),
+            scroll_session: Mutex::new(None),
         }
     }
 }
@@ -143,7 +147,7 @@ struct ToastPayload {
     action_view: Option<String>,
 }
 
-fn show_top_toast(
+pub(crate) fn show_top_toast(
     app: &AppHandle,
     monitor: Option<&MonitorInfo>,
     kind: &str,
@@ -222,7 +226,7 @@ fn locate_ocr_worker() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-fn disable_dwm_transitions(win: &tauri::WebviewWindow) {
+pub(crate) fn disable_dwm_transitions(win: &tauri::WebviewWindow) {
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(
@@ -263,7 +267,7 @@ fn disable_dwm_transitions(win: &tauri::WebviewWindow) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn disable_dwm_transitions(_win: &tauri::WebviewWindow) {}
+pub(crate) fn disable_dwm_transitions(_win: &tauri::WebviewWindow) {}
 
 fn spawn_standby_pin(app: &AppHandle, state: &Arc<AppState>) {
     let label = format!("pin-pool-{}", &Uuid::new_v4().to_string()[..8]);
@@ -379,7 +383,7 @@ fn prewarm_windows(app: &AppHandle, state: &Arc<AppState>) {
     spawn_standby_trans(app, state);
 }
 
-fn hide_all_overlays(app: &AppHandle, schedule_clear: bool) -> bool {
+pub(crate) fn hide_all_overlays(app: &AppHandle, schedule_clear: bool) -> bool {
     let mut hid_any = false;
     let mut hidden_labels = Vec::new();
     for (label, win) in app.webview_windows() {
@@ -598,6 +602,67 @@ pub(crate) fn trigger_capture_with_mode(
     first_payload.ok_or_else(|| "failed to capture any monitor".to_string())
 }
 
+fn open_selection_card(
+    app: &AppHandle,
+    mon: Option<&MonitorInfo>,
+    cursor_pos: Option<(i32, i32)>,
+    selected: String,
+    target_lang: String,
+) {
+    if let Some(sel_win) = app.get_webview_window("selection") {
+        let card_w_logical = 400.0;
+        let card_h_logical = 260.0;
+        if let Some(m) = mon {
+            let scale = if m.scale_factor > 0.0 {
+                m.scale_factor as f64
+            } else {
+                1.0
+            };
+            #[cfg(target_os = "windows")]
+            {
+                let phys_w = (card_w_logical * scale).round() as i32;
+                let phys_h = (card_h_logical * scale).round() as i32;
+                let taskbar_margin = (56.0 * scale).round() as i32;
+                let (cx, cy) = cursor_pos.unwrap_or((
+                    m.x + (m.width as i32) / 2,
+                    m.y + (m.height as i32) / 2,
+                ));
+                let desired_x = cx + (14.0 * scale).round() as i32;
+                let desired_y = cy + (18.0 * scale).round() as i32;
+                let max_x = (m.x + m.width as i32 - phys_w - 12).max(m.x + 8);
+                let max_y = (m.y + m.height as i32 - phys_h - taskbar_margin).max(m.y + 8);
+                let final_x = desired_x.clamp(m.x + 8, max_x);
+                let final_y = desired_y.clamp(m.y + 8, max_y);
+                let _ = sel_win.set_position(tauri::PhysicalPosition::new(final_x, final_y));
+                let _ = sel_win.set_size(tauri::PhysicalSize::new(phys_w as u32, phys_h as u32));
+                let _ = sel_win.set_position(tauri::PhysicalPosition::new(final_x, final_y));
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let (cx, cy) = cursor_pos.unwrap_or((
+                    m.x + (m.width as i32) / 2,
+                    m.y + (m.height as i32) / 2,
+                ));
+                let pos_x = ((cx as f64) / scale + 14.0)
+                    .clamp(m.x as f64 + 8.0, (m.x as f64 + m.width as f64 - card_w_logical - 12.0).max(8.0));
+                let pos_y = ((cy as f64) / scale + 18.0)
+                    .clamp(m.y as f64 + 8.0, (m.y as f64 + m.height as f64 - card_h_logical - 56.0).max(8.0));
+                let _ = sel_win.set_position(tauri::LogicalPosition::new(pos_x, pos_y));
+            }
+        }
+        let _ = app.emit_to(
+            "selection",
+            "selection://open",
+            SelectionOpenPayload {
+                text: selected,
+                target_lang,
+            },
+        );
+        let _ = sel_win.show();
+        let _ = sel_win.set_focus();
+    }
+}
+
 pub(crate) fn trigger_selection_translate(app: &AppHandle) {
     let app_clone = app.clone();
     let cursor_pos = app
@@ -607,21 +672,6 @@ pub(crate) fn trigger_selection_translate(app: &AppHandle) {
 
     std::thread::spawn(move || {
         let mon = monitor_at_point(cursor_pos).ok();
-        let selected = match get_selected_text() {
-            Ok(res) if !res.text.trim().is_empty() => res.text.trim().to_string(),
-            _ => {
-                show_top_toast(
-                    &app_clone,
-                    mon.as_ref(),
-                    "info",
-                    "未检测到选中文字（请先划选文本再按划词快捷键）",
-                    None,
-                    None,
-                );
-                return;
-            }
-        };
-
         let state = app_clone.state::<Arc<AppState>>();
         let settings = state
             .settings
@@ -641,56 +691,20 @@ pub(crate) fn trigger_selection_translate(app: &AppHandle) {
             return;
         }
 
-        if let Some(sel_win) = app_clone.get_webview_window("selection") {
-            let card_w_logical = 400.0;
-            let card_h_logical = 260.0;
-            if let Some(m) = &mon {
-                let scale = if m.scale_factor > 0.0 {
-                    m.scale_factor as f64
-                } else {
-                    1.0
-                };
-                #[cfg(target_os = "windows")]
-                {
-                    let phys_w = (card_w_logical * scale).round() as i32;
-                    let phys_h = (card_h_logical * scale).round() as i32;
-                    let taskbar_margin = (56.0 * scale).round() as i32;
-                    let (cx, cy) = cursor_pos.unwrap_or((
-                        m.x + (m.width as i32) / 2,
-                        m.y + (m.height as i32) / 2,
-                    ));
-                    let desired_x = cx + (14.0 * scale).round() as i32;
-                    let desired_y = cy + (18.0 * scale).round() as i32;
-                    let max_x = (m.x + m.width as i32 - phys_w - 12).max(m.x + 8);
-                    let max_y = (m.y + m.height as i32 - phys_h - taskbar_margin).max(m.y + 8);
-                    let final_x = desired_x.clamp(m.x + 8, max_x);
-                    let final_y = desired_y.clamp(m.y + 8, max_y);
-                    // Move to target monitor FIRST so Windows applies target monitor DPI, then set size
-                    let _ = sel_win.set_position(tauri::PhysicalPosition::new(final_x, final_y));
-                    let _ = sel_win.set_size(tauri::PhysicalSize::new(phys_w as u32, phys_h as u32));
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let (cx, cy) = cursor_pos.unwrap_or((
-                        m.x + (m.width as i32) / 2,
-                        m.y + (m.height as i32) / 2,
-                    ));
-                    let pos_x = ((cx as f64) / scale + 14.0)
-                        .clamp(m.x as f64 + 8.0, (m.x as f64 + m.width as f64 - card_w_logical - 12.0).max(8.0));
-                    let pos_y = ((cy as f64) / scale + 18.0)
-                        .clamp(m.y as f64 + 8.0, (m.y as f64 + m.height as f64 - card_h_logical - 56.0).max(8.0));
-                    let _ = sel_win.set_position(tauri::LogicalPosition::new(pos_x, pos_y));
-                }
+        // Tier 1 (Windows UIA) -> Tier 2 (Hardened Ctrl+C) -> Tier 3 (Seamless OCR selection box!)
+        match get_selected_text() {
+            Ok(res) if !res.text.trim().is_empty() => {
+                open_selection_card(
+                    &app_clone,
+                    mon.as_ref(),
+                    cursor_pos,
+                    res.text.trim().to_string(),
+                    settings.target_lang,
+                );
             }
-            let _ = sel_win.emit(
-                "selection://open",
-                SelectionOpenPayload {
-                    text: selected,
-                    target_lang: settings.target_lang,
-                },
-            );
-            let _ = sel_win.show();
-            let _ = sel_win.set_focus();
+            _ => {
+                let _ = trigger_capture_with_mode(&app_clone, "selection_ocr");
+            }
         }
     });
 }
@@ -912,7 +926,7 @@ async fn capture_commit(
                 note: Some("已创建置顶贴图".into()),
             })
         }
-        "ocr" | "translate" | "image_translate" => {
+        "ocr" | "translate" | "image_translate" | "selection_ocr" => {
             let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
             let api_key = get_secret("openai_compat").ok().flatten().unwrap_or_default();
 
@@ -1163,6 +1177,43 @@ async fn capture_commit(
                     note: Some("OCR 识别完成并已复制到剪贴板".into()),
                 };
                 let _ = app.emit("capture://result", &resp);
+                return Ok(resp);
+            }
+
+            if req.action == "selection_ocr" {
+                let text = ocr_result.full_text.trim().to_string();
+                if text.is_empty() {
+                    show_top_toast(
+                        &app,
+                        source_monitor.as_ref(),
+                        "warn",
+                        "未在选区内识别到文字",
+                        None,
+                        None,
+                    );
+                } else {
+                    let anchor = source_monitor.as_ref().map(|m| {
+                        (
+                            m.x.saturating_add(req.rect.x as i32),
+                            m.y.saturating_add(req.rect.y.saturating_add(req.rect.height) as i32),
+                        )
+                    });
+                    open_selection_card(
+                        &app,
+                        source_monitor.as_ref(),
+                        anchor,
+                        text.clone(),
+                        settings.target_lang.clone(),
+                    );
+                }
+                let resp = CommitResponse {
+                    image_id,
+                    action: req.action,
+                    ocr_text: Some(text),
+                    qr_codes,
+                    translated_blocks: Vec::new(),
+                    note: None,
+                };
                 return Ok(resp);
             }
 
@@ -1454,6 +1505,9 @@ fn save_settings(
     settings: AppSettings,
 ) -> Result<Vec<String>, String> {
     let warnings = hotkeys::register_hotkeys(&app, &settings);
+    if !cfg!(debug_assertions) {
+        let _ = autostart::sync_autostart(settings.auto_start);
+    }
     persist_settings(&settings).map_err(|e| e.to_string())?;
     *state.settings.lock().map_err(|e| e.to_string())? = settings;
     Ok(warnings)
@@ -1628,7 +1682,40 @@ fn pick_save_png_path(initial_dir: &str, default_filename: &str) -> Option<PathB
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn pick_save_png_path(initial_dir: &str, default_filename: &str) -> Option<PathBuf> {
+    let dir = if !initial_dir.trim().is_empty() && PathBuf::from(initial_dir).is_dir() {
+        PathBuf::from(initial_dir)
+    } else {
+        dirs::picture_dir()
+            .or_else(dirs::desktop_dir)
+            .unwrap_or_else(std::env::temp_dir)
+    };
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "POSIX path of (choose file name with prompt \"保存截图\" default name \"{}\" default location POSIX file \"{}\")",
+        esc(default_filename),
+        esc(&dir.to_string_lossy())
+    );
+    let output = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut path = PathBuf::from(raw);
+    if path.extension().is_none() {
+        path.set_extension("png");
+    }
+    Some(path)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn pick_save_png_path(initial_dir: &str, default_filename: &str) -> Option<PathBuf> {
     let dir = if !initial_dir.trim().is_empty() {
         PathBuf::from(initial_dir)
@@ -1650,7 +1737,7 @@ fn set_overlays_always_on_top(app: &AppHandle, on_top: bool) {
     }
 }
 
-async fn save_png_bytes_with_dialog(
+pub(crate) async fn save_png_bytes_with_dialog(
     app: &AppHandle,
     state: &Arc<AppState>,
     png_bytes: Vec<u8>,
@@ -1851,6 +1938,179 @@ async fn test_translation_connection(
 }
 
 #[tauri::command]
+fn scroll_capture_start(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    frame_id: String,
+    rect: Rect,
+    direction: String,
+) -> Result<(), String> {
+    scroll_capture::start_scroll_capture(&app, state.inner(), frame_id, rect, direction)
+}
+
+#[tauri::command]
+fn scroll_capture_set_direction(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    direction: String,
+) -> Result<(), String> {
+    scroll_capture::set_scroll_direction(&app, state.inner(), direction)
+}
+
+#[tauri::command]
+fn scroll_capture_toggle_auto(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<(), String> {
+    scroll_capture::toggle_scroll_auto(&app, state.inner(), enabled)
+}
+
+#[tauri::command]
+async fn scroll_capture_finish(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    action: String,
+) -> Result<(), String> {
+    scroll_capture::finish_scroll_capture(app, Arc::clone(state.inner()), action).await
+}
+
+#[tauri::command]
+fn scroll_capture_cancel(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    scroll_capture::cancel_scroll_capture(&app, state.inner());
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct LiveTextBlock {
+    text: String,
+    bbox: BBox,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct LiveTextResult {
+    img_width: u32,
+    img_height: u32,
+    blocks: Vec<LiveTextBlock>,
+}
+
+fn run_live_text_ocr(
+    state: &Arc<AppState>,
+    rgba: &RgbaImage,
+) -> Result<LiveTextResult, String> {
+    let img_w = rgba.width();
+    let img_h = rgba.height();
+    let png = encode_png(rgba).map_err(|e| e.to_string())?;
+    let tmp_path = std::env::temp_dir().join(format!("onlytrans-livetext-{}.png", Uuid::new_v4()));
+    std::fs::write(&tmp_path, &png).map_err(|e| e.to_string())?;
+    let ocr_res = {
+        let mut guard = state.ocr_client.lock().map_err(|e| e.to_string())?;
+        if guard.is_none() {
+            let bin = locate_ocr_worker().ok_or_else(|| {
+                "ocr-worker 二进制未找到，请先运行 cargo build --bin ocr-worker".to_string()
+            })?;
+            *guard = Some(OcrWorkerClient::new(bin));
+        }
+        guard
+            .as_mut()
+            .unwrap()
+            .recognize(&tmp_path, vec!["zh-Hans".into(), "en-US".into()])
+            .map_err(|e| e.to_string())
+    };
+    let _ = std::fs::remove_file(&tmp_path);
+    let ocr = ocr_res?;
+    let raw_blocks = if ocr.blocks.is_empty() {
+        ocr.merged_blocks
+    } else {
+        ocr.blocks
+    };
+    let blocks = raw_blocks
+        .into_iter()
+        .filter(|b| !b.text.trim().is_empty())
+        .map(|b| LiveTextBlock {
+            text: b.text,
+            bbox: b.bbox,
+        })
+        .collect();
+    Ok(LiveTextResult {
+        img_width: img_w,
+        img_height: img_h,
+        blocks,
+    })
+}
+
+#[tauri::command]
+async fn ocr_cached_image(
+    state: tauri::State<'_, Arc<AppState>>,
+    image_id: String,
+) -> Result<LiveTextResult, String> {
+    let rgba = {
+        let map = state.frames.lock().map_err(|e| e.to_string())?;
+        map.get(&image_id)
+            .map(|c| c.rgba.clone())
+            .ok_or_else(|| "图片缓存已过期".to_string())?
+    };
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || run_live_text_ocr(&state_arc, &rgba))
+        .await
+        .map_err(|e| format!("ocr task join failed: {e}"))?
+}
+
+#[tauri::command]
+async fn ocr_frame_rect(
+    state: tauri::State<'_, Arc<AppState>>,
+    frame_id: String,
+    rect: Rect,
+) -> Result<LiveTextResult, String> {
+    let cropped = {
+        let map = state.frames.lock().map_err(|e| e.to_string())?;
+        let entry = map
+            .get(&frame_id)
+            .ok_or_else(|| "截屏帧已过期".to_string())?;
+        crop_rgba(&entry.rgba, rect).map_err(|e| e.to_string())?
+    };
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || run_live_text_ocr(&state_arc, &cropped))
+        .await
+        .map_err(|e| format!("ocr task join failed: {e}"))?
+}
+
+#[tauri::command]
+fn open_selection_with_text(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    text: String,
+) -> Result<(), String> {
+    let clean = text.trim().to_string();
+    if clean.is_empty() {
+        return Ok(());
+    }
+    let cursor_pos = app
+        .cursor_position()
+        .ok()
+        .map(|p| (p.x.round() as i32, p.y.round() as i32));
+    let mon = monitor_at_point(cursor_pos).ok();
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let api_key = get_secret("openai_compat").ok().flatten().unwrap_or_default();
+    if api_key.trim().is_empty() && !is_local_endpoint(&settings.openai_base_url) {
+        show_top_toast(
+            &app,
+            mon.as_ref(),
+            "warn",
+            "尚未配置 AI API Key，请先配置",
+            Some("去设置"),
+            Some("settings"),
+        );
+        return Ok(());
+    }
+    open_selection_card(&app, mon.as_ref(), cursor_pos, clean, settings.target_lang);
+    Ok(())
+}
+
+#[tauri::command]
 fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
@@ -1927,15 +2187,30 @@ pub fn run() {
             let handle = app.handle();
             tray::setup_tray(handle)?;
             // Strip Windows 11 default 1px DWM gray border & corner chrome on all frameless transparent windows
-            for label in ["main", "overlay", "toast", "selection", "tray-menu", "splash"] {
+            for label in [
+                "main",
+                "overlay",
+                "toast",
+                "selection",
+                "tray-menu",
+                "splash",
+                "scroll-frame",
+                "scroll-bar",
+                "scroll-preview",
+            ] {
                 if let Some(w) = handle.get_webview_window(label) {
                     disable_dwm_transitions(&w);
                 }
             }
+            let launched_via_autostart = autostart::is_autostart_launch();
             let (show_onboarding, img_hotkey) = if let Ok(mut settings) = setup_state.settings.lock() {
                 let warnings = hotkeys::register_hotkeys(handle, &settings);
                 for w in warnings {
                     eprintln!("[onlytrans][hotkey] {w}");
+                }
+                // Register user-level autostart automatically for installed release builds (default: enabled)
+                if !cfg!(debug_assertions) {
+                    let _ = autostart::sync_autostart(settings.auto_start);
                 }
                 let has_key = get_secret("openai_compat")
                     .ok()
@@ -1953,12 +2228,20 @@ pub fn run() {
                     let _ = persist_settings(&settings);
                 }
                 (
-                    !settings.onboarding_done || needs_ai_setup || is_fresh_install,
+                    !launched_via_autostart && (!settings.onboarding_done || needs_ai_setup || is_fresh_install),
                     settings.hotkey_image_translate.clone(),
                 )
             } else {
-                (true, "Alt+I".to_string())
+                (!launched_via_autostart, "Alt+I".to_string())
             };
+
+            if launched_via_autostart {
+                // Silent boot: immediately close splash so desktop isn't disturbed on login
+                let _ = handle.emit_to("splash", "splash://close", ());
+                if let Some(splash) = handle.get_webview_window("splash") {
+                    let _ = splash.hide();
+                }
+            }
 
             // Pre-warm secondary monitor overlays and standby pin/trans windows while the splash plays
             // so even the very first shortcut press is instantaneous (<30ms).
@@ -2050,6 +2333,7 @@ pub fn run() {
                 Some((bytes, mime)) => tauri::http::Response::builder()
                     .status(200)
                     .header("Content-Type", mime)
+                    .header("Cache-Control", "no-store")
                     .header("Access-Control-Allow-Origin", "*")
                     .body(bytes)
                     .unwrap(),
@@ -2077,6 +2361,14 @@ pub fn run() {
             pin_png_base64,
             save_png_base64,
             save_png_with_dialog,
+            scroll_capture_start,
+            scroll_capture_set_direction,
+            scroll_capture_toggle_auto,
+            scroll_capture_finish,
+            scroll_capture_cancel,
+            ocr_cached_image,
+            ocr_frame_rect,
+            open_selection_with_text,
             test_translation_connection,
             get_translated_result,
             complete_onboarding,

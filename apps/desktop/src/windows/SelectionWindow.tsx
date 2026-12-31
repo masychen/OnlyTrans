@@ -2,6 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { ChatMessage, ipc } from "../lib/ipc";
+import { speakText, stopSpeaking } from "../lib/tts";
+
+function IconSpeaker({ active }: { active?: boolean }) {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+      {active && <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />}
+    </svg>
+  );
+}
 
 interface SelectionOpenEvent {
   text: string;
@@ -36,6 +47,21 @@ export function SelectionWindow() {
   const [error, setError] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [speakingKey, setSpeakingKey] = useState<"src" | "dst" | null>(null);
+
+  const toggleSpeak = (key: "src" | "dst", text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (speakingKey === key) {
+      stopSpeaking();
+      setSpeakingKey(null);
+      return;
+    }
+    setSpeakingKey(key);
+    speakText(clean, () => {
+      setSpeakingKey((cur) => (cur === key ? null : cur));
+    });
+  };
 
   // Follow-up AI chat inside selection popup
   const [chatOpen, setChatOpen] = useState(false);
@@ -67,6 +93,8 @@ export function SelectionWindow() {
   useEffect(() => {
     const unlistenOpen = listen<SelectionOpenEvent>("selection://open", (ev) => {
       const lang = ev.payload.target_lang || "auto";
+      stopSpeaking();
+      setSpeakingKey(null);
       chatTaskIdRef.current = null;
       setSourceText(ev.payload.text);
       setTargetLang(lang);
@@ -129,12 +157,16 @@ export function SelectionWindow() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        stopSpeaking();
+        setSpeakingKey(null);
         void getCurrentWindow().hide();
       }
     };
 
     const onBlur = () => {
       if (!pinnedRef.current) {
+        stopSpeaking();
+        setSpeakingKey(null);
         void getCurrentWindow().hide();
       }
     };
@@ -143,6 +175,7 @@ export function SelectionWindow() {
     window.addEventListener("blur", onBlur);
 
     return () => {
+      stopSpeaking();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onBlur);
       void unlistenOpen.then((fn) => fn());
@@ -251,16 +284,33 @@ export function SelectionWindow() {
           </button>
           <button
             className="sel-icon-btn close"
-            onClick={() => void getCurrentWindow().hide()}
+            onClick={() => {
+              stopSpeaking();
+              setSpeakingKey(null);
+              void getCurrentWindow().hide();
+            }}
             title="关闭 (Esc)"
           >
-            ✕
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
           </button>
         </div>
       </div>
 
-      <div className="selection-source" title={sourceText}>
-        {sourceText}
+      <div className="selection-source selection-source-row" title={sourceText}>
+        <span className="selection-source-text">{sourceText}</span>
+        {sourceText.trim() && (
+          <button
+            type="button"
+            className={`tts-btn ${speakingKey === "src" ? "speaking" : ""}`}
+            onClick={() => toggleSpeak("src", sourceText)}
+            title={speakingKey === "src" ? "停止朗读" : "朗读原文"}
+          >
+            <IconSpeaker active={speakingKey === "src"} />
+          </button>
+        )}
       </div>
 
       <div className="selection-body">
@@ -330,6 +380,16 @@ export function SelectionWindow() {
           {pinned ? "已固定 · Esc 隐藏" : "点外部或 Esc 自动隐藏"}
         </span>
         <div className="row">
+          <button
+            type="button"
+            className={`dock-btn tts-dock-btn ${speakingKey === "dst" ? "active speaking" : ""}`}
+            disabled={!translated}
+            onClick={() => toggleSpeak("dst", translated)}
+            title={speakingKey === "dst" ? "停止朗读译文" : "朗读译文"}
+          >
+            <IconSpeaker active={speakingKey === "dst"} />
+            <span>{speakingKey === "dst" ? "停止" : "朗读"}</span>
+          </button>
           <button
             className={chatOpen ? "dock-btn active" : "dock-btn"}
             disabled={!sourceText}

@@ -6,6 +6,7 @@ import {
   compositeTranslatedImagePng,
   computeAutoFitFontSize,
 } from "../lib/overlayRenderer";
+import { speakText, stopSpeaking } from "../lib/tts";
 
 interface TranslateChunkEvent {
   task_id: string;
@@ -23,6 +24,7 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
   const [viewMode, setViewMode] = useState<"overlay" | "text" | "chat">("overlay");
   const [opacity, setOpacity] = useState(1);
   const [toast, setToast] = useState<string | null>(null);
+  const [speaking, setSpeaking] = useState(false);
   const [imgNatural, setImgNatural] = useState<{ w: number; h: number }>({ w: 1, h: 1 });
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1, h: 1 });
 
@@ -59,6 +61,8 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
       setViewMode("overlay");
       setOpacity(1);
       setToast(null);
+      stopSpeaking();
+      setSpeaking(false);
       setChatHistory([]);
       setChatInput("");
       setChatStreaming(false);
@@ -538,16 +542,47 @@ export function TranslatedWindow({ imageId }: { imageId: string }) {
           <button className="dock-btn" disabled={isLoading} onClick={() => void handleCopyText()}>
             复制字
           </button>
+          <button
+            className={speaking ? "dock-btn active" : "dock-btn"}
+            disabled={isLoading}
+            onClick={() => {
+              if (speaking) {
+                stopSpeaking();
+                setSpeaking(false);
+                return;
+              }
+              const txt = (showOriginal ? data?.ocr_text : allTranslatedText || data?.ocr_text) ?? "";
+              if (!txt.trim()) {
+                flashToast("没有可朗读的文字");
+                return;
+              }
+              setSpeaking(true);
+              speakText(txt, () => setSpeaking(false));
+            }}
+            title={speaking ? "停止朗读" : "朗读译文"}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              {speaking && <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />}
+            </svg>
+          </button>
           <button className="dock-btn" disabled={isLoading} onClick={() => void handleSave()}>
             保存
           </button>
           <span className="dock-sep" />
           <button
             className="dock-btn dock-close"
-            onClick={() => void getCurrentWindow().close()}
+            onClick={() => {
+              stopSpeaking();
+              void getCurrentWindow().close();
+            }}
             title="关闭 (Esc)"
           >
-            ✕
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
           </button>
         </div>
       </div>

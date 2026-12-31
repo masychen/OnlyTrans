@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { captureFrameUrl, CaptureSessionPayload, ipc, WindowInfo } from "../lib/ipc";
+import { captureFrameUrl, CaptureSessionPayload, ipc, LiveTextResult, WindowInfo } from "../lib/ipc";
+import { LiveTextLayer } from "../components/LiveTextLayer";
 import {
   AnnotationShape,
   AnnotationTool,
@@ -88,6 +89,12 @@ export function OverlayWindow() {
   const [movingShape, setMovingShape] = useState<ShapeMoveState | null>(null);
   const [resizingShape, setResizingShape] = useState<ShapeResizeState | null>(null);
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
+
+  // Live Text mode (swipe-to-select text right on top of the screenshot selection)
+  const [liveTextMode, setLiveTextMode] = useState(false);
+  const [liveTextLoading, setLiveTextLoading] = useState(false);
+  const [liveTextData, setLiveTextData] = useState<LiveTextResult | null>(null);
+  const liveTextReqRef = useRef(0);
 
   // Anti-accidental-close + draft recovery
   const [hasSavedDraft, setHasSavedDraft] = useState(false);
@@ -182,6 +189,9 @@ export function OverlayWindow() {
       setMovingShape(null);
       setResizingShape(null);
       setTextDraft(null);
+      setLiveTextMode(false);
+      setLiveTextLoading(false);
+      setLiveTextData(null);
       setExitWarnText(null);
       confirmExitUntilRef.current = 0;
       setBusy(false);
@@ -219,6 +229,9 @@ export function OverlayWindow() {
       setMovingShape(null);
       setResizingShape(null);
       setTextDraft(null);
+      setLiveTextMode(false);
+      setLiveTextLoading(false);
+      setLiveTextData(null);
       setExitWarnText(null);
     });
 
@@ -290,6 +303,9 @@ export function OverlayWindow() {
     setDraftShape(null);
     setMovingShape(null);
     setTextDraft(null);
+    setLiveTextMode(false);
+    setLiveTextLoading(false);
+    setLiveTextData(null);
     setExitWarnText(null);
     confirmExitUntilRef.current = 0;
     void ipc.captureCancel();
@@ -348,6 +364,8 @@ export function OverlayWindow() {
         const defaultAction =
           session?.mode === "image_translate"
             ? "image_translate"
+            : session?.mode === "selection_ocr"
+            ? "selection_ocr"
             : session?.mode === "ocr"
             ? "ocr"
             : session?.mode === "pin"
@@ -565,8 +583,52 @@ export function OverlayWindow() {
     return maxNum + 1;
   };
 
+  const toggleLiveTextMode = async () => {
+    if (!session || !rect || rect.w < 8 || rect.h < 8) return;
+    if (liveTextMode) {
+      setLiveTextMode(false);
+      setLiveTextLoading(false);
+      window.getSelection()?.removeAllRanges();
+      return;
+    }
+    setTool("none");
+    setSelectedShapeId(null);
+    setTextDraft(null);
+    setLiveTextMode(true);
+    setLiveTextLoading(true);
+    setLiveTextData(null);
+    const reqId = ++liveTextReqRef.current;
+    const { scaleX, scaleY } = getScale();
+    try {
+      const res = await ipc.ocrFrameRect(session.frame_id, {
+        x: Math.round(rect.x * scaleX),
+        y: Math.round(rect.y * scaleY),
+        width: Math.round(rect.w * scaleX),
+        height: Math.round(rect.h * scaleY),
+      });
+      if (liveTextReqRef.current === reqId) {
+        setLiveTextData(res);
+        setLiveTextLoading(false);
+        if (res.blocks.length === 0) {
+          showExitWarning("选区内未识别到可选文字");
+        }
+      }
+    } catch (e) {
+      if (liveTextReqRef.current === reqId) {
+        setLiveTextLoading(false);
+        setLiveTextMode(false);
+        showExitWarning(`选字识别失败：${String(e)}`);
+      }
+    }
+  };
+
   const handleRootDoubleClick = (e: React.MouseEvent) => {
-    if (busy || !rect || (e.target as HTMLElement).closest(".overlay-toolbar, .overlay-text-input")) {
+    if (
+      busy ||
+      liveTextMode ||
+      !rect ||
+      (e.target as HTMLElement).closest(".overlay-toolbar, .overlay-text-input, .live-text-layer, .live-text-popup")
+    ) {
       return;
     }
     const lx = e.clientX - rect.x;
@@ -593,7 +655,14 @@ export function OverlayWindow() {
 
   const handleRootMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
-    if (busy || (e.target as HTMLElement).closest(".overlay-toolbar, .overlay-text-input, .overlay-hint-pill")) return;
+    if (
+      busy ||
+      (e.target as HTMLElement).closest(
+        ".overlay-toolbar, .overlay-text-input, .overlay-hint-pill, .live-text-layer, .live-text-popup"
+      )
+    ) {
+      return;
+    }
     if (textDraft) {
       commitTextDraft();
       return;
@@ -607,6 +676,10 @@ export function OverlayWindow() {
       e.clientX <= rect.x + rect.w &&
       e.clientY >= rect.y &&
       e.clientY <= rect.y + rect.h;
+
+    if (liveTextMode && insideRect) {
+      return;
+    }
 
     if (insideRect && rect) {
       const lx = e.clientX - rect.x;
@@ -904,7 +977,10 @@ export function OverlayWindow() {
           finalRect &&
           finalRect.w > 12 &&
           finalRect.h > 12 &&
-          (session.mode === "image_translate" || session.mode === "ocr" || session.mode === "pin")
+          (session.mode === "image_translate" ||
+            session.mode === "ocr" ||
+            session.mode === "pin" ||
+            session.mode === "selection_ocr")
         ) {
           void commit(session.mode, finalRect);
         }
@@ -913,7 +989,7 @@ export function OverlayWindow() {
   };
 
   const commit = async (
-    action: "copy" | "save" | "pin" | "ocr" | "translate" | "image_translate",
+    action: "copy" | "save" | "pin" | "ocr" | "translate" | "image_translate" | "selection_ocr",
     targetRect?: LogicalRect
   ) => {
     const activeRect = targetRect ?? rect;
@@ -1063,6 +1139,8 @@ export function OverlayWindow() {
             <span>
               {session.mode === "image_translate"
                 ? "拖动框选或单击窗口即可翻译 · 右键 / Esc 取消"
+                : session.mode === "selection_ocr"
+                ? "未直接读到选中文字 · 框选一下立即划词翻译 · 右键 / Esc 取消"
                 : session.mode === "pin"
                 ? "拖动框选或单击窗口即可贴图（松手即贴） · 右键 / Esc 取消"
                 : session.mode === "ocr"
@@ -1157,6 +1235,23 @@ export function OverlayWindow() {
               pointerEvents: "none",
             }}
           />
+
+          {liveTextMode && liveTextData && liveTextData.blocks.length > 0 && (
+            <LiveTextLayer
+              data={liveTextData}
+              containerRect={{
+                left: rect.x,
+                top: rect.y,
+                width: rect.w,
+                height: rect.h,
+              }}
+              onTranslate={(text) => {
+                cancelCapture(true);
+                void ipc.openSelectionWithText(text);
+              }}
+              onCopied={() => showExitWarning("已复制选中文字")}
+            />
+          )}
 
           {textDraft && (
             <input
@@ -1335,6 +1430,14 @@ export function OverlayWindow() {
 
               {/* Actions */}
               <div className="toolbar-group">
+                <button
+                  disabled={busy || liveTextLoading}
+                  className={liveTextMode ? "active" : ""}
+                  onClick={() => void toggleLiveTextMode()}
+                  title="图上滑动选字（复制 / 翻译 / 朗读）"
+                >
+                  {liveTextLoading ? "识别中..." : liveTextMode ? "退出选字" : "选字"}
+                </button>
                 <button disabled={busy} className="primary" onClick={() => void commit("image_translate")}>
                   {busy ? "处理中..." : "原图翻译"}
                 </button>
@@ -1343,6 +1446,32 @@ export function OverlayWindow() {
                 </button>
                 <button disabled={busy} onClick={() => void commit("pin")}>
                   贴图
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    if (!session || !rect || rect.w < 16 || rect.h < 16) return;
+                    const { scaleX, scaleY } = getScale();
+                    setBusy(true);
+                    void ipc
+                      .scrollCaptureStart(
+                        session.frame_id,
+                        {
+                          x: Math.round(rect.x * scaleX),
+                          y: Math.round(rect.y * scaleY),
+                          width: Math.round(rect.w * scaleX),
+                          height: Math.round(rect.h * scaleY),
+                        },
+                        "vertical"
+                      )
+                      .finally(() => {
+                        setBusy(false);
+                        setRect(null);
+                      });
+                  }}
+                  title="滚动长截图（支持上下 / 左右自动与手动拼接）"
+                >
+                  长截图
                 </button>
                 <button
                   disabled={busy}

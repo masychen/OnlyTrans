@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { getCurrentWindow, PhysicalSize } from "@tauri-apps/api/window";
-import { captureFrameUrl, ipc } from "../lib/ipc";
+import { captureFrameUrl, ipc, LiveTextResult } from "../lib/ipc";
+import { LiveTextLayer } from "../components/LiveTextLayer";
 
 interface CtxPos {
   x: number;
@@ -11,6 +12,48 @@ export function PinWindow({ imageId }: { imageId: string }) {
   const [activeImageId, setActiveImageId] = useState(imageId);
   const [opacity, setOpacity] = useState(1);
   const [ctxMenu, setCtxMenu] = useState<CtxPos | null>(null);
+  const [liveText, setLiveText] = useState<LiveTextResult | null>(null);
+  const [imgNatural, setImgNatural] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [winSize, setWinSize] = useState<{ w: number; h: number }>({
+    w: window.innerWidth,
+    h: window.innerHeight,
+  });
+  const [toast, setToast] = useState<string | null>(null);
+
+  const flashToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 1500);
+  };
+
+  useEffect(() => {
+    const onResize = () => {
+      setWinSize({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Silently run local OCR in background whenever a pinned image loads
+  useEffect(() => {
+    if (!activeImageId) return;
+    let cancelled = false;
+    setLiveText(null);
+    void ipc
+      .ocrCachedImage(activeImageId)
+      .then((res) => {
+        if (!cancelled && res.blocks.length > 0) {
+          setLiveText(res);
+        }
+      })
+      .catch(() => {
+        // Silent fallback if OCR unavailable or image has no text
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeImageId]);
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -82,6 +125,21 @@ export function PinWindow({ imageId }: { imageId: string }) {
     setCtxMenu({ x, y });
   };
 
+  // Compute exact rendered image bounds for object-fit: contain
+  const imgRenderRect = (() => {
+    const natW = imgNatural.w || liveText?.img_width || winSize.w;
+    const natH = imgNatural.h || liveText?.img_height || winSize.h;
+    const scale = Math.min(winSize.w / Math.max(1, natW), winSize.h / Math.max(1, natH));
+    const rw = natW * scale;
+    const rh = natH * scale;
+    return {
+      left: (winSize.w - rw) / 2,
+      top: (winSize.h - rh) / 2,
+      width: rw,
+      height: rh,
+    };
+  })();
+
   return (
     <div
       className="pin-root"
@@ -92,13 +150,24 @@ export function PinWindow({ imageId }: { imageId: string }) {
       }}
       onWheel={(e) => void handleWheel(e)}
       onContextMenu={handleContextMenu}
-      onDoubleClick={() => void getCurrentWindow().close()}
+      onDoubleClick={(e) => {
+        if ((e.target as HTMLElement).closest(".live-text-span, .live-text-popup, button, .pin-ctx-menu")) {
+          return;
+        }
+        void getCurrentWindow().close();
+      }}
       onMouseDown={(e) => {
-        if (e.button !== 0 || (e.target as HTMLElement).closest("button, .pin-ctx-menu")) return;
+        if (
+          e.button !== 0 ||
+          (e.target as HTMLElement).closest(".live-text-span, .live-text-popup, button, .pin-ctx-menu")
+        ) {
+          return;
+        }
+        window.getSelection()?.removeAllRanges();
         setCtxMenu(null);
         void getCurrentWindow().startDragging();
       }}
-      title="拖动移动 · 滚轮自由缩放 · Shift+滚轮调透明度 · 右键菜单 · 双击或 Esc 关闭"
+      title="空白处拖动移动 · 图上文字可直接滑动选字复制/翻译 · 滚轮缩放 · Shift+滚轮调透明度 · 双击空白或 Esc 关闭"
     >
       <img
         src={captureFrameUrl(activeImageId)}
@@ -106,6 +175,9 @@ export function PinWindow({ imageId }: { imageId: string }) {
         draggable={false}
         onLoad={(e) => {
           const img = e.currentTarget;
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            setImgNatural({ w: img.naturalWidth, h: img.naturalHeight });
+          }
           const reveal = () => {
             requestAnimationFrame(() => {
               requestAnimationFrame(() => {
@@ -128,6 +200,19 @@ export function PinWindow({ imageId }: { imageId: string }) {
           }
         }}
       />
+
+      {liveText && imgRenderRect.width > 8 && imgRenderRect.height > 8 && (
+        <LiveTextLayer
+          data={liveText}
+          containerRect={imgRenderRect}
+          onTranslate={(text) => {
+            void ipc.openSelectionWithText(text);
+          }}
+          onCopied={() => flashToast("已复制选中文字")}
+        />
+      )}
+
+      {toast && <div className="pin-toast-pill">{toast}</div>}
 
       {ctxMenu && (
         <div
